@@ -92,6 +92,7 @@ interface MailItem {
 }
 
 interface EmailDetailsResult extends EmailAccount {
+    password?: string | null;
     refreshToken: string;
 }
 
@@ -131,6 +132,7 @@ const EmailsPage: React.FC = () => {
     const [assignGroupModalVisible, setAssignGroupModalVisible] = useState(false);
     const [assignTargetGroupId, setAssignTargetGroupId] = useState<number | undefined>(undefined);
     const [refreshingTokenIds, setRefreshingTokenIds] = useState<Set<number>>(new Set());
+    const [copyingPasswordIds, setCopyingPasswordIds] = useState<Set<number>>(new Set());
     const [batchRefreshing, setBatchRefreshing] = useState(false);
     const latestListRequestIdRef = useRef(0);
 
@@ -212,6 +214,7 @@ const EmailsPage: React.FC = () => {
                 const details = res.data;
                 form.setFieldsValue({
                     email: details.email,
+                    password: details.password,
                     clientId: details.clientId,
                     refreshToken: details.refreshToken,
                     status: details.status,
@@ -260,6 +263,46 @@ const EmailsPage: React.FC = () => {
             message.error(getErrorMessage(err, '删除失败'));
         }
     };
+
+    const copyText = useCallback(async (value: string, successMessage: string) => {
+        await navigator.clipboard.writeText(value);
+        message.success(successMessage);
+    }, []);
+
+    const handleCopyEmail = useCallback(async (email: string) => {
+        try {
+            await copyText(email, '账号已复制');
+        } catch {
+            message.error('复制账号失败');
+        }
+    }, [copyText]);
+
+    const handleCopyPassword = useCallback(async (record: EmailAccount) => {
+        setCopyingPasswordIds((prev) => new Set(prev).add(record.id));
+        try {
+            const res = await emailApi.getById<EmailDetailsResult>(record.id, true);
+            if (res.code !== 200) {
+                message.error(res.message || '获取密码失败');
+                return;
+            }
+
+            const password = res.data?.password?.trim();
+            if (!password) {
+                message.warning('该邮箱未保存密码');
+                return;
+            }
+
+            await copyText(password, '密码已复制');
+        } catch (err: unknown) {
+            message.error(getErrorMessage(err, '复制密码失败'));
+        } finally {
+            setCopyingPasswordIds((prev) => {
+                const next = new Set(prev);
+                next.delete(record.id);
+                return next;
+            });
+        }
+    }, [copyText]);
 
     const handleSubmit = async () => {
         try {
@@ -556,6 +599,30 @@ const EmailsPage: React.FC = () => {
             dataIndex: 'email',
             key: 'email',
             ellipsis: true,
+            render: (email: string) => (
+                <Button
+                    type="link"
+                    style={{ padding: 0, height: 'auto' }}
+                    onClick={() => void handleCopyEmail(email)}
+                >
+                    {email}
+                </Button>
+            ),
+        },
+        {
+            title: '密码',
+            key: 'password',
+            width: 110,
+            render: (_: unknown, record: EmailAccount) => (
+                <Button
+                    type="link"
+                    style={{ padding: 0, height: 'auto' }}
+                    loading={copyingPasswordIds.has(record.id)}
+                    onClick={() => void handleCopyPassword(record)}
+                >
+                    复制
+                </Button>
+            ),
         },
         {
             title: '客户端 ID',
@@ -657,7 +724,7 @@ const EmailsPage: React.FC = () => {
                 </Space>
             ),
         },
-    ], [handleDelete, handleEdit, handleRefreshToken, handleViewMails, refreshingTokenIds]);
+    ], [copyingPasswordIds, handleCopyEmail, handleCopyPassword, handleDelete, handleEdit, handleRefreshToken, handleViewMails, refreshingTokenIds]);
 
     const rowSelection = useMemo(
         () => ({
@@ -953,6 +1020,8 @@ const EmailsPage: React.FC = () => {
                             上传文件或粘贴内容。支持多种格式，将尝试自动解析。
                             <br />
                             推荐格式：邮箱{separator}密码{separator}客户端ID{separator}刷新令牌
+                            <br />
+                            兼容老格式：邮箱{separator}客户端ID{separator}刷新令牌
                         </Text>
                     </div>
                     <Input
@@ -976,15 +1045,7 @@ const EmailsPage: React.FC = () => {
                                 const fileContent = e.target?.result as string;
                                 if (fileContent) {
                                     const lines = fileContent.split(/\r?\n/).filter((line: string) => line.trim());
-                                    const processedLines = lines.map((line: string) => {
-                                        const parts = line.split(separator);
-                                        if (parts.length >= 5) {
-                                            return `${parts[0]}${separator}${parts[1]}${separator}${parts[4]}`;
-                                        }
-                                        return line;
-                                    });
-
-                                    setImportContent(processedLines.join('\n'));
+                                    setImportContent(lines.join('\n'));
                                     message.success(`文件读取成功，已解析 ${lines.length} 行数据`);
                                 }
                             };
@@ -1005,7 +1066,7 @@ const EmailsPage: React.FC = () => {
                         rows={12}
                         value={importContent}
                         onChange={(e) => setImportContent(e.target.value)}
-                        placeholder={`example@outlook.com${separator}client_id${separator}refresh_token`}
+                        placeholder={`example@outlook.com${separator}password${separator}client_id${separator}refresh_token\nexample@outlook.com${separator}client_id${separator}refresh_token`}
                     />
                 </Space>
             </Modal>

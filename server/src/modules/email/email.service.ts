@@ -4,6 +4,82 @@ import { AppError } from '../../plugins/error.js';
 import type { Prisma } from '@prisma/client';
 import type { CreateEmailInput, UpdateEmailInput, ListEmailInput, ImportEmailInput } from './email.schema.js';
 
+const emailAddressSchema = {
+    parse(value: string) {
+        const normalized = value.trim();
+        const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailPattern.test(normalized)) {
+            throw new Error('Invalid email address');
+        }
+        return normalized;
+    },
+};
+
+const clientIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const looksLikeClientId = (value: string) => clientIdPattern.test(value.trim());
+
+const parseImportLine = (line: string, separator: string) => {
+    const parts = line
+        .trim()
+        .split(separator)
+        .map((part) => part.trim());
+
+    if (parts.length < 3) {
+        throw new Error('Invalid format');
+    }
+
+    const email = emailAddressSchema.parse(parts[0] || '');
+    const refreshToken = parts[parts.length - 1] || '';
+
+    if (!refreshToken) {
+        throw new Error('Missing refresh token');
+    }
+
+    const middleParts = parts.slice(1, -1);
+    const firstMiddle = middleParts[0] || '';
+    const secondMiddle = middleParts[1] || '';
+
+    if (middleParts.length === 1) {
+        if (!firstMiddle) {
+            throw new Error('Missing client ID');
+        }
+
+        return {
+            email,
+            clientId: firstMiddle,
+            refreshToken,
+        };
+    }
+
+    if (looksLikeClientId(firstMiddle) || !secondMiddle) {
+        if (!firstMiddle) {
+            throw new Error('Missing client ID');
+        }
+
+        return {
+            email,
+            clientId: firstMiddle,
+            refreshToken,
+        };
+    }
+
+    if (!firstMiddle) {
+        throw new Error('Missing password');
+    }
+
+    if (!secondMiddle) {
+        throw new Error('Missing client ID');
+    }
+
+    return {
+        email,
+        password: firstMiddle,
+        clientId: secondMiddle,
+        refreshToken,
+    };
+};
+
 export const emailService = {
     /**
      * 获取邮箱列表
@@ -30,14 +106,14 @@ export const emailService = {
                     id: true,
                     email: true,
                     clientId: true,
-                status: true,
-                groupId: true,
-                group: { select: { id: true, name: true, fetchStrategy: true } },
-                lastCheckAt: true,
-                tokenRefreshedAt: true,
-                errorMessage: true,
-                createdAt: true,
-            },
+                    status: true,
+                    groupId: true,
+                    group: { select: { id: true, name: true, fetchStrategy: true } },
+                    lastCheckAt: true,
+                    tokenRefreshedAt: true,
+                    errorMessage: true,
+                    createdAt: true,
+                },
                 skip,
                 take: pageSize,
                 orderBy: { id: 'desc' },
@@ -261,40 +337,7 @@ export const emailService = {
 
         for (const line of lines) {
             try {
-                const parts = line.trim().split(separator);
-                if (parts.length < 3) {
-                    throw new Error('Invalid format');
-                }
-
-                let email, clientId, refreshToken, password;
-
-                // 尝试猜测格式
-                // 1. email----password----clientId----refreshToken (4列)
-                // 2. email----clientId----refreshToken (3列)
-                // 3. email----clientId----uuid----info----refreshToken (5列)
-
-                if (parts.length >= 5) {
-                    // email----clientId----uuid----info----refreshToken
-                    email = parts[0];
-                    clientId = parts[1];
-                    refreshToken = parts[4];
-                    // 这种格式通常没有密码，或者密码隐藏在 info 里？暂且不处理密码
-                } else if (parts.length === 4) {
-                    // email----password----clientId----refreshToken
-                    email = parts[0];
-                    password = parts[1];
-                    clientId = parts[2];
-                    refreshToken = parts[3];
-                } else {
-                    // email----clientId----refreshToken
-                    email = parts[0];
-                    clientId = parts[1];
-                    refreshToken = parts[2];
-                }
-
-                if (!email || !clientId || !refreshToken) {
-                    throw new Error('Missing required fields');
-                }
+                const { email, clientId, refreshToken, password } = parseImportLine(line, separator);
 
                 const data: Prisma.EmailAccountUncheckedUpdateInput = {
                     clientId,
